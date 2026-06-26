@@ -1,0 +1,255 @@
+---
+title: "ASEAN Digital Readiness Dashboard"
+output:
+  flexdashboard::flex_dashboard:
+    orientation: rows
+runtime: shiny
+---
+
+```{r}
+library(flexdashboard)
+library(shiny)
+library(tidyverse)
+library(plotly)
+library(DT)
+library(ggplot2)
+library(zoo)
+
+knitr::opts_chunk$set(
+  echo = FALSE,
+  warning = FALSE,
+  message = FALSE
+)
+```
+```{css}
+.section.sidebar {
+  background-color: #F7F7F5;
+  border-right: 1px solid #E0E0E0;
+}
+
+.section.sidebar h3{
+  font-size:20px;
+  color:#1A365D;
+}
+```
+
+```{r data-preparation}
+
+#===========================================================
+# DATA PREPARATION
+#===========================================================
+
+theme_set(theme_minimal(base_size = 12))
+
+mytheme <- theme(
+  panel.grid.major = element_line(colour = "grey90", linewidth = 0.5),
+  panel.grid.minor = element_blank(),
+  panel.background = element_rect(fill = "white", colour = NA),
+  panel.border = element_rect(colour = "grey70", fill = NA, linewidth = 0.5),
+  plot.title = element_text(face = "bold", size = 16, hjust = 0.5, colour = "#1A365D"),
+  plot.caption = element_text(size = 8, colour = "grey50", hjust = 1,
+                              margin = margin(t = 10)),
+  legend.position = "top",
+  legend.title = element_text(face = "bold", size = 10),
+  legend.text = element_text(size = 9),
+  legend.background = element_rect(fill = "white", colour = "grey80", linewidth = 0.3),
+  axis.title = element_text(face = "bold", size = 11),
+  axis.text = element_text(size = 10),
+  axis.title.x = element_text(margin = margin(t = 8)),
+  axis.title.y = element_text(margin = margin(r = 8)))
+
+country_colors <- c("Singapore"="#1F77B4", "Malaysia"="#FF7F0E",
+                    "Thailand"="#2CA02C", "Vietnam"="#D62728",
+                    "Indonesia"="#9467BD", "Philippines"="#8C564B",
+                    "Brunei"="#E377C2", "Cambodia"="#7F7F7F",
+                    "Laos"="#BCBD22", "Myanmar"="#17BECF")
+
+masterfile <- read.csv("asean_digital_readiness.csv", stringsAsFactors = FALSE)
+
+masterfile <- masterfile %>%
+  mutate(Country.Name = recode(Country.Name, "Brunei Darussalam" = "Brunei",
+                               "Lao PDR" = "Laos", "Viet Nam" = "Vietnam"))
+
+masterfile <- masterfile %>%
+  arrange(Country.Name, Year) %>%
+  group_by(Country.Name) %>%
+  mutate(across(c(Internet_Users, Broadband_Subscriptions, HiTech_Exports,
+                  Tertiary_Enrollment), ~ zoo::na.approx(.x, na.rm = FALSE, rule = 2))) %>%
+  ungroup()
+
+masterfile <- masterfile %>% 
+  mutate(Secure_Servers_Log = log10(Secure_Servers + 1))
+
+digital_vars <- c("Internet_Users", "Mobile_Subscriptions", "Broadband_Subscriptions",
+                  "Secure_Servers_Log", "Tertiary_Enrollment", "HiTech_Exports")
+
+minmax <- function(x) {
+  (x - min(x, na.rm = TRUE)) / (max(x, na.rm = TRUE) - min(x, na.rm = TRUE))
+}
+
+adri <- masterfile %>% 
+  group_by(Year) %>% 
+  mutate(across(all_of(digital_vars), minmax, .names = "norm_{.col}")) %>%
+  rowwise() %>% 
+  mutate(ADRI = mean(c_across(starts_with("norm_")), na.rm = TRUE)) %>%
+  ungroup()
+
+masterfile_with_adri <- masterfile %>%
+  left_join(adri %>% select(Country.Name, Year, ADRI), by = c("Country.Name", "Year"))
+
+masterfile <- masterfile_with_adri
+
+dashboard_2023 <- masterfile %>%
+  filter(Year == 2023)
+
+year_list <- sort(unique(masterfile$Year))
+
+country_list <- sort(unique(masterfile$Country.Name))
+```
+Sidebar {.sidebar width=70}
+=====================================
+
+### Regional Overview
+```{r}
+selectInput(
+  inputId = "year",
+  label = "Year",
+  choices = year_list,
+  selected = 2023
+)
+```
+
+<hr>
+
+### Country Profile
+```{r}
+selectInput(
+  inputId = "country",
+  label = "Country",
+  choices = country_list,
+  selected = "Malaysia"
+)
+```
+Overview
+=====================================
+
+Row {data-height=70}
+-------------------------------------
+
+### Average ADRI
+```{r}
+renderValueBox({
+  dashboard_year <- masterfile %>%
+    filter(Year == input$year)
+
+  valueBox(value = sprintf("%.3f", mean(dashboard_year$ADRI)),
+           caption = "Average ADRI", icon = "fa-chart-line", color = "#BFDFF6")
+})
+```
+
+### Average GDP per Capita
+```{r}
+renderValueBox({
+  dashboard_year <- masterfile %>%
+    filter(Year == input$year)
+
+  valueBox(value = paste0("US$", format(round(mean(dashboard_year$GDP_Per_Capita)), 
+                                        big.mark = ",")),
+           caption = "Average GDP per Capita", icon = "fa-dollar-sign",
+           color = "#F7DC6F")
+})
+```
+
+### ADRI Growth
+```{r}
+renderValueBox({
+  asean_growth <- masterfile %>%
+    group_by(Year) %>%
+    summarise(Mean_ADRI = mean(ADRI), .groups = "drop")
+
+  selected_year <- input$year
+  
+  growth <- (asean_growth$Mean_ADRI[asean_growth$Year == selected_year] -
+               asean_growth$Mean_ADRI[asean_growth$Year == 2014]) /
+    asean_growth$Mean_ADRI[asean_growth$Year == 2014] * 100
+
+  valueBox(value = paste0(round(growth, 1), "%"),
+           caption = paste("ADRI Growth 2014 \u2192", input$year),
+           icon = "fa-arrow-trend-up", color = "#D8C6F2")
+  })
+```
+
+### Regional Leader
+```{r}
+renderValueBox({
+  dashboard_year <- masterfile %>%
+    filter(Year == input$year)
+
+  leader <- dashboard_year %>%
+    slice_max(ADRI, n = 1)
+
+  valueBox(value = leader$Country.Name,
+           caption = paste("Highest ADRI:", round(leader$ADRI, 3)),
+           icon = "fa-trophy", color = "#B8E0D2")
+})
+```
+Row {data-height=500}
+-------------------------------------
+
+### Regional Overview
+```{r}
+renderPlotly({
+  ranking <- masterfile %>%
+    filter(Year == input$year) %>%
+    arrange(ADRI)
+
+  ranking$Country.Name <- factor(ranking$Country.Name, levels = ranking$Country.Name)
+
+  plot_ly(data = ranking, x = ~ADRI, y = ~Country.Name, type = "bar",
+          orientation = "h", color = ~Country.Name, colors = country_colors,
+          text = ~paste0("<b>", Country.Name, "</b>",
+                         "<br>ADRI: ", sprintf("%.3f", ADRI),
+                         "<br><br><b>Component Indicators</b>",
+                         "<br>Internet Users: ", round(Internet_Users,1), "%",
+                         "<br>Mobile Subscriptions: ", round(Mobile_Subscriptions,1),
+                         "<br>Broadband Subscriptions: ", round(Broadband_Subscriptions,1),
+                         "<br>Tertiary Enrollment: ", round(Tertiary_Enrollment,1), "%",
+                         "<br>Secure Servers (Log): ", round(Secure_Servers_Log,2),
+                         "<br>Hi-Tech Exports: ", round(HiTech_Exports,1), "%"),
+          hoverinfo = "text", textposition = "outside", texttemplate = "%{x:.3f}") %>%
+    
+    layout(title = list(
+      text = paste("ASEAN Digital Readiness Ranking (", input$year, ")", sep = ""),
+      x = 0.5, font = list(size = 14)),
+      showlegend = FALSE,
+      margin = list(l = 120, r = 50, t = 60, b = 40),
+      xaxis = list(title = "ADRI Score"),
+      yaxis = list(title = "", automargin = TRUE, tickmode = "array",
+                   tickvals = ranking$Country.Name, ticktext = ranking$Country.Name,
+                   categoryorder = "array", categoryarray = ranking$Country.Name))
+})
+```
+Row {data-height=300}
+-------------------------------------
+
+### Country Profile
+```{r}
+renderPlotly({
+  country_trend <- masterfile %>%
+    filter(Country.Name == input$country)
+
+  plot_ly(data = country_trend, x = ~Year, y = ~ADRI, type = "scatter",
+          mode = "lines+markers", 
+          line = list(width = 4, color = unname(country_colors[input$country])),
+          marker = list(size = 9, color = unname(country_colors[input$country])),
+          text = ~paste0("<b>", Country.Name, "</b>", "<br>Year: ", Year,
+                         "<br>ADRI: ", sprintf("%.3f", ADRI)),
+          hoverinfo = "text") %>%
+    
+    layout(title = list(text = paste(input$country, "Digital Readiness Trend"),
+                        x = 0.5, font = list(size = 14)),
+           xaxis = list(title = "", dtick = 1),
+           yaxis = list(title = "ADRI", range = c(0,1)),
+           showlegend = FALSE)
+})
+```
